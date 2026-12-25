@@ -29,6 +29,13 @@ html,body{height:100%;overflow:hidden;background:#0c1412;font:15px/1.4 Fredoka,s
 @media (display-mode:standalone),(display-mode:fullscreen){#fs{display:none}}
 #fs:focus-visible,#ov:focus-visible{outline:3px solid #fff;outline-offset:2px}
 #hint{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 28px);transform:translateX(-50%);background:rgba(255,255,255,.93);color:#1c2a24;border-radius:14px;padding:10px 16px;max-width:min(92vw,430px);text-align:center;pointer-events:none;transition:opacity .6s}
+#santa{position:fixed;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom) + 28px);display:flex;flex-direction:column;align-items:center;gap:10px;pointer-events:none}
+#santaMsg{background:rgba(255,255,255,.93);color:#1c2a24;border-radius:14px;padding:10px 16px;max-width:430px;text-align:center}
+#santa .row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+#santa button{pointer-events:auto;min-height:52px;padding:0 24px;border:0;border-radius:26px;background:#c8282e;color:#fff;font:700 18px Fredoka,sans-serif;cursor:pointer;box-shadow:0 4px 18px rgba(0,0,0,.35)}
+#santa #santaOut{background:rgba(255,255,255,.95);color:#1c3a2a}
+#santa button:focus-visible{outline:3px solid #fff;outline-offset:2px}
+#santa [hidden]{display:none}
 #joy{position:fixed;width:120px;height:120px;margin:-60px 0 0 -60px;border-radius:50%;background:rgba(255,255,255,.18);border:2px solid rgba(255,255,255,.7);display:none;pointer-events:none}
 #knob{position:absolute;left:35px;top:35px;width:50px;height:50px;border-radius:50%;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.4)}
 #inst{position:fixed;left:12px;right:132px;top:calc(env(safe-area-inset-top) + 58px);max-width:360px;background:rgba(255,255,255,.95);color:#1c2a24;border-radius:14px;padding:12px 14px;display:none;box-shadow:0 4px 18px rgba(0,0,0,.35)}
@@ -47,6 +54,7 @@ html,body{height:100%;overflow:hidden;background:#0c1412;font:15px/1.4 Fredoka,s
 <button id="ov" type="button">Überblick</button>
 <button id="fs" type="button">Vollbild</button>
 <div id="hint"><b>Links</b> ziehen zum Wandern · <b>rechts</b> wischen zum Umschauen<br><small>Auf dem Teich rutscht man! · Am Rechner: WASD + Maus</small></div>
+<div id="santa"><div id="santaMsg" role="status" hidden></div><div class="row"><button id="santaGo" type="button" hidden>Einsteigen</button><button id="santaOut" type="button" hidden>Aussteigen</button></div></div>
 <div id="inst" role="dialog" aria-label="App installieren"><p id="instTxt"></p><div class="row"><button id="instGo" type="button" hidden>Installieren</button><button id="instNo" type="button">Später</button></div></div>
 <div id="joy"><div id="knob"></div></div>
 <script src="three.min.js"></script>
@@ -423,21 +431,178 @@ const LL=loop.getLength();
 btree(-2.5,2.5,6,'green');btree(1.5,-1,3.6,'teal');btree(4.8,-4.6,4.4,'silver');btree(-4.5,-2,3,'teal');btree(-1,-6,3.4,'green');
 btree(-38,-21,8,'green',false);btree(-31,-23,6.5,'green',false);btree(-22,-23.5,7.5,'green',false);btree(-11,-22.5,5.5,'green',false);btree(-37,18,3.2,'teal');btree(-33,22,2.6,'silver');btree(24,20,3,'teal');btree(36,18,4,'green');btree(-12,20.5,2.6,'teal');
 
+// ---------- player state ----------
+const pos=new THREE.Vector3(-1,0,23.5);let yaw=0,pitch=-.12,eye=1.75,eyeT=1.75;const vel=new THREE.Vector2();
+const joy=D.getElementById('joy'),knob=D.getElementById('knob'),hint=D.getElementById('hint'),ov=D.getElementById('ov');
+const ptr=new Map();let jx=0,jy=0;
+
+// ---------- Santa's sleigh with nine reindeer: lands now and then and takes passengers ----------
+// bake a group of simple meshes into one vertex-coloured mesh to save draw calls
+function bake(grp){
+	grp.updateMatrixWorld(true);const P=[],N=[],K=[];
+	grp.traverse(o=>{if(!o.isMesh)return;const g=(o.geometry.index?o.geometry.toNonIndexed():o.geometry.clone()).applyMatrix4(o.matrixWorld),a=g.attributes,c=o.material.color;
+		for(let i=0;i<a.position.count;i++){P.push(a.position.getX(i),a.position.getY(i),a.position.getZ(i));N.push(a.normal.getX(i),a.normal.getY(i),a.normal.getZ(i));K.push(c.r,c.g,c.b)}});
+	const g=new THREE.BufferGeometry();
+	for(const [n,v] of [['position',P],['normal',N],['color',K]])g.setAttribute(n,new THREE.Float32BufferAttribute(v,3));
+	return g}
+const bakedM=new THREE.MeshLambertMaterial({vertexColors:true,side:THREE.DoubleSide});
+const glow=(c,size,par,x,y,z)=>{const s=new THREE.Sprite(new THREE.SpriteMaterial({map:glowT,color:c,transparent:true,blending:THREE.AdditiveBlending,depthWrite:false}));s.position.set(x,y,z);s.scale.setScalar(size);par.add(s);return s};
+
+// all figures face +z; the origin is on the ground
+const deerGeo=[0x8a5a34,0x74482a,0x9c6c42].map(c=>{
+	const b=new THREE.Group(),m=mc(c),lt=mc(0xe9d8bd),red=mc(0xc8282e),gold=mc(0xf0c040);
+	mesh(G.sph(.34,14),m,0,.98,0,b).scale.set(.85,.88,1.75);
+	mesh(G.sph(.26,12),lt,0,.86,.1,b).scale.set(.8,.85,1.7);
+	mesh(G.sph(.1,8),lt,0,1.1,-.6,b);
+	mesh(G.cyl(.13,.2,.62,10),m,0,1.3,.52,b).rotation.x=.5;
+	const col=mesh(new THREE.TorusGeometry(.19,.045,6,14),red,0,1.24,.5,b);col.rotation.x=PI/2+.5;
+	mesh(G.sph(.07,8),gold,0,1.1,.7,b);
+	mesh(G.box(.62,.07,.1),red,0,1.02,.18,b);
+	// head has its own pivot at the top of the neck
+	const h=new THREE.Group(),horn=mc(0xd9bf94);
+	mesh(G.sph(.19,12),m,0,.08,.08,h).scale.set(.9,.95,1.2);
+	mesh(G.sph(.12,10),lt,0,0,.28,h).scale.set(.9,.8,1.15);
+	for(const s of [-1,1]){
+		mesh(G.sph(.035,6),mc(0x111111),s*.13,.14,.22,h);
+		const ear=mesh(G.sph(.09,8),m,s*.24,.16,0,h);ear.scale.set(1.3,.5,.6);ear.rotation.z=s*.3;
+		mesh(G.cyl(.022,.032,.5,6),horn,s*.19,.44,-.04,h).rotation.z=-s*.45;
+		mesh(G.cyl(.016,.024,.3,6),horn,s*.33,.76,-.02,h).rotation.z=s*.15;
+		mesh(G.cyl(.014,.022,.26,6),horn,s*.22,.52,.09,h).rotation.x=.9;
+		mesh(G.cyl(.014,.022,.24,6),horn,s*.4,.62,-.02,h).rotation.z=-s*1}
+	return {body:bake(b),head:bake(h)}});
+const legGeo=(()=>{const g=new THREE.Group();mesh(G.cyl(.07,.045,.66,7),mc(0x6a4226),0,-.33,0,g);mesh(G.cyl(.055,.065,.12,7),mc(0x241a14),0,-.72,0,g);return bake(g)})();
+const DX=.52,DOFF=[2.9,4.5,6.1,7.7,9.3];
+const deer=[];
+DOFF.forEach((off,r)=>{for(const side of r<4?[-1,1]:[0]){
+	const g=new THREE.Group(),i=deer.length,q=deerGeo[i%3];g.rotation.order='YXZ';
+	const b=new THREE.Group();g.add(b);mesh(q.body,bakedM,0,0,0,b);
+	const head=mesh(q.head,bakedM,0,1.6,.66,b);
+	const legs=[[-.17,.38],[.17,.38],[-.17,-.38],[.17,-.38]].map(([x,z])=>mesh(legGeo,bakedM,x,.78,z,b));
+	const nose=r===4;mesh(G.sph(nose?.085:.05,8),nose?new THREE.MeshBasicMaterial({color:0xff3a2a}):mc(0x1a1210),0,.02,.42,head);
+	const gl=nose?glow(0xff3020,1.3,head,0,.02,.46):null;
+	S.add(g);deer.push({g,b,head,legs,off,side,gl,ph:i*1.7})}});
+
+const sleigh=new THREE.Group();sleigh.rotation.order='YXZ';S.add(sleigh);
+{const g=new THREE.Group(),red=mc(0xb81e24),gold=mc(0xe8b840),dark=mc(0x5a2a1a);
+	const sh=new THREE.Shape();sh.moveTo(-1.55,.42);sh.lineTo(-1.8,1.5);sh.quadraticCurveTo(-1.7,1.7,-1.4,1.62);sh.quadraticCurveTo(-.7,1.35,-.35,1.08);sh.quadraticCurveTo(.3,.85,.85,1.02);sh.quadraticCurveTo(1.25,1.25,1.4,1.45);sh.quadraticCurveTo(1.7,1.3,1.35,.85);sh.quadraticCurveTo(1.15,.45,.9,.42);
+	const rim=new THREE.CatmullRomCurve3([[-1.8,1.52],[-1.4,1.64],[-.8,1.4],[-.35,1.1],[.25,.95],[.85,1.04],[1.4,1.47]].map(([z,y])=>new THREE.Vector3(0,y,z)));
+	for(const s of [-1,1]){
+		const pg=new THREE.ExtrudeGeometry(sh,{depth:.08,bevelEnabled:false});pg.rotateY(-PI/2);mesh(pg,red,s*.86+.04,0,0,g);
+		mesh(new THREE.TubeGeometry(rim,24,.055,6),gold,s*.86,0,0,g);
+		const run=new THREE.CatmullRomCurve3([[-1.9,.07],[-.6,.05],[.9,.05],[1.6,.16],[1.98,.5],[1.8,.78],[1.6,.66]].map(([z,y])=>new THREE.Vector3(0,y,z)));
+		mesh(new THREE.TubeGeometry(run,40,.055,6),gold,s*.72,0,0,g);
+		for(const z of [-1.1,0,.9])mesh(G.box(.06,.42,.06),gold,s*.74,.24,z,g)}
+	mesh(G.box(1.7,.08,2.5),dark,0,.45,-.3,g);
+	mesh(G.box(1.7,.75,.08),red,0,.82,1.22,g).rotation.x=.45;
+	mesh(G.box(1.62,1.02,.08),red,0,.95,-1.6,g).rotation.x=-.2;
+	mesh(G.box(1.64,.4,.62),dark,0,.62,-.25,g);
+	mesh(G.box(1.64,.12,.66),mc(0x2f6a42),0,.86,-.25,g);
+	mesh(G.box(1.64,.6,.12),mc(0x2f6a42),0,1.14,-.6,g).rotation.x=-.12;
+	// sack and presents behind the bench
+	mesh(G.sph(.5,14),mc(0x8a6238),.25,1.15,-1.12,g).scale.set(1,1.15,.8);
+	mesh(G.cyl(.1,.2,.25,10),mc(0x8a6238),.25,1.78,-1.12,g);mesh(new THREE.TorusGeometry(.13,.04,6,12),gold,.25,1.72,-1.12,g).rotation.x=PI/2;
+	for(const [x,y,z,w,c,r] of [[-.5,.8,-1.15,.5,0x2a6ad8,gold],[-.42,1.24,-1.18,.38,0x2a8a4a,red],[-.6,1.55,-1.1,.24,0xf2e6d0,red]]){mesh(G.box(w,w,w),mc(c),x,y,z,g);mesh(G.box(w*1.04,w*1.04,w*.18),r,x,y,z,g);mesh(G.box(w*.18,w*1.04,w*1.04),r,x,y,z,g)}
+	for(const s of [-1,1])mesh(G.box(.14,.2,.14),mc(0xffe0a0),s*.86,1.62,1.42,g);
+	mesh(bake(g),bakedM,0,0,0,sleigh);
+	for(const s of [-1,1])glow(0xffb850,.9,sleigh,s*.86,1.62,1.42)}
+const claus=fig({shirt:0xc81e1e,pants:0xc81e1e,skin:0xf0c9a4,santa:1,shoe:0x1a1a1a});
+{sleigh.add(claus.g);claus.g.position.set(.47,.86,-.2);claus.g.scale.setScalar(1.08);sit(claus);const w=mc(0xfafaf6);
+	mesh(G.sph(.36,14),mc(0xc81e1e),0,.95,.08,claus.b);mesh(new THREE.TorusGeometry(.345,.05,6,18),mc(0x1a1a1a),0,.88,.06,claus.b).rotation.x=PI/2;mesh(G.box(.14,.12,.04),mc(0xf0c040),0,.88,.44,claus.b);
+	mesh(G.sph(.24,12),w,0,-.2,.14,claus.head).scale.set(1,1.15,.75);for(const s of [-1,1])mesh(G.sph(.09,8),w,s*.08,-.05,.29,claus.head).scale.set(1.2,.55,.6);
+	mesh(G.sph(.055,8),mc(0xe88a70),0,.01,.31,claus.head);
+	for(const a of [claus.aL,claus.aR])mesh(G.cyl(.11,.11,.09,10),w,0,-.5,0,a)}
+const reinG=[-1,1].map(()=>{const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(6*3),3));const l=new THREE.Line(g,new THREE.LineBasicMaterial({color:0x7a2018}));l.frustumCulled=false;S.add(l);return l});
+
+// flight paths; the landing strip is the free snow field at the front, flown along -x
+const LX=5,LZ=21,RUNOUT=11;
+const STRIP=[[LX,0,LZ],[0,0,LZ],[LX-RUNOUT,0,LZ]],APPR=[[26,6.2,22],[18,2.4,21.3],[11,.1,LZ]];
+const flight=a=>{const c=new THREE.CatmullRomCurve3(a.map(p=>new THREE.Vector3(...p)));c.arcLengthDivisions=900;c.len=c.getLength();return c};
+const paths={
+	arrive:flight([[-30,50,-110],[-20,41,-60],[-8,34,-30],[8,27,-8],[24,18,6],[32,11,15],...APPR,...STRIP]),
+	depart:flight([...STRIP,[-12,2.2,23],[-21,7,23],[-31,14,14],[-33,22,-1],[-27,31,-15],[-14,37,-33],[0,43,-60],[20,50,-110]]),
+	ride:flight([...STRIP,[-12,2.4,23.2],[-19,7,28],[-20,12,38],[-9,16,47],[8,18,47],[25,18,39],[35,18,24],[36,18,6],[34,18,-10],[23,18.5,-20.5],[8,15,-19],[-7,12,-16.5],[-22,11.5,-9],[-34,11,-1],[-34,9,10],[-24,7.5,15],[-10,8,12],[4,7.5,8],[18,6.5,3],[29,7.5,5],[33,8,13],...APPR,...STRIP])};
+const V={arrive:13,depart:13,ride:8.5};
+const sa={phase:'away',wait:8,s:0,v:0,aboard:false,gait:0,call:false};
+const msgE=D.getElementById('santaMsg'),goB=D.getElementById('santaGo'),outB=D.getElementById('santaOut');
+let msgT=0;const say=(txt,sec=5)=>{msgE.textContent=txt;msgE.hidden=false;msgT=sec;hint.style.opacity=0};
+const hp=new THREE.Vector3(),ht=new THREE.Vector3(),ht2=new THREE.Vector3();
+// put an object on the path at arc length s, shifted sideways
+function onPath(o,c,s,side,bankK){
+	const u=Math.min(1,Math.max(0,s/c.len));c.getPointAt(u,hp);c.getTangentAt(u,ht);c.getTangentAt(Math.min(1,u+2/c.len),ht2);
+	const l=Math.hypot(ht.x,ht.z)||1,ry=Math.atan2(ht.x,ht.z);let turn=Math.atan2(ht2.x,ht2.z)-ry;turn=Math.atan2(Math.sin(turn),Math.cos(turn));
+	const x=hp.x+ht.z/l*side,z=hp.z-ht.x/l*side,floor=Math.abs(x)<TW/2&&Math.abs(z)<TD/2?terrain(x,z):-9;
+	o.position.set(x,Math.max(hp.y+.02,floor),z);o.rotation.set(-Math.asin(ht.y),ry,-turn*bankK)}
+function poseTeam(c,s,t,dt){
+	const run=Math.min(1,sa.v/5);sa.gait+=dt*(sa.v>.05?5+sa.v*.55:0);
+	onPath(sleigh,c,s,0,1.5);
+	for(const d of deer){
+		onPath(d.g,c,s+d.off,d.side*DX,.8);
+		const g=sa.gait+d.ph*.5;d.b.position.y=run*Math.abs(Math.sin(g))*.12;d.b.rotation.x=run*Math.sin(g)*.06;
+		d.legs.forEach((l,i)=>{l.rotation.x=run*Math.sin(g+(i>1?PI*.8:0)+(i%2)*.5)*.75});
+		d.head.rotation.x=(1-run)*(.12+.22*Math.sin(t*.7+d.ph))+run*Math.sin(g)*.06;d.head.rotation.y=(1-run)*Math.sin(t*.5+d.ph*2)*.4;
+		if(d.gl)d.gl.material.opacity=.7+.3*Math.sin(t*4)}
+	// Santa drives, waves while parked and now and then turns to his passenger
+	const wave=sa.phase==='parked'&&!sa.aboard,look=sa.aboard&&t%9<2.6;
+	claus.aL.rotation.x=-1.15+Math.sin(sa.gait)*.08*run;
+	claus.aR.rotation.x=wave?0:-1.15-Math.sin(sa.gait)*.08*run;claus.aR.rotation.z=wave?2.5+Math.sin(t*6)*.4:0;
+	claus.head.rotation.y+=((wave?.7+Math.sin(t*.6)*.3:look?-1.15:Math.sin(t*.5)*.15)-claus.head.rotation.y)*Math.min(1,dt*4);
+	// reins from the hands along the outer flanks to Rudolph
+	sleigh.updateMatrixWorld();
+	reinG.forEach((l,k)=>{const sd=k?1:-1,a=l.geometry.attributes.position;hp.set(.47+sd*.3,1.38,.38);sleigh.localToWorld(hp);a.setXYZ(0,hp.x,hp.y,hp.z);
+		for(let r=0;r<5;r++){const d=deer[r<4?r*2+k:8];d.g.updateMatrixWorld();hp.set(sd*.3,1.08,.18);d.b.localToWorld(hp);a.setXYZ(r+1,hp.x,hp.y,hp.z)}a.needsUpdate=true})}
+const showTeam=v=>{sleigh.visible=v;deer.forEach(d=>d.g.visible=v);reinG.forEach(l=>l.visible=v)};showTeam(false);
+const setPhase=(p,wait=0)=>{sa.phase=p;sa.s=0;sa.v=0;sa.wait=wait};
+// the parked team is solid; the strip is cleared shortly before touchdown
+const stripBusy=()=>sa.phase==='parked'||(sa.phase==='arrive'&&paths.arrive.len-RUNOUT-sa.s<22)||(sa.phase==='depart'&&sa.s<14);
+const onStrip=(x,z)=>x>LX-RUNOUT-.4&&x<LX+2.4&&Math.abs(z-LZ)<1.6;
+const nearSleigh=()=>Math.hypot(pos.x-LX,pos.z-LZ)<5.5;
+function board(){
+	if(sa.phase!=='parked')return;
+	if(!sa.aboard){sa.aboard=true;startBlend();yaw=0;pitch=-.12;vel.set(0,0);jx=jy=0;joy.style.display='none';ptr.clear();eyeT=1.75;ov.textContent='Überblick';ov.style.display='none'}
+	setPhase('ride',1.6);say('Festhalten! Wischen zum Umschauen',6)}
+function leave(){
+	if(sa.phase!=='parked'||!sa.aboard)return;
+	startBlend();sa.aboard=false;sa.wait=20;pos.set(LX,0,LZ+2.3);yaw=0;pitch=-.12;eye=1.75;ov.style.display='';sa.call=false;say('Tschüss, bis zum nächsten Mal!',4)}
+goB.addEventListener('click',()=>{goB.blur();board()});outB.addEventListener('click',()=>{outB.blur();leave()});
+addEventListener('keydown',e=>{if(e.repeat)return;if(e.code==='KeyE'&&!goB.hidden)board();if(e.code==='KeyQ'&&!outB.hidden)leave()});
+ups.push((t,dt)=>{
+	if(msgT>0&&(msgT-=dt)<=0)msgE.hidden=true;
+	const parked=sa.phase==='parked';
+	goB.hidden=!(parked&&(sa.aboard||nearSleigh()));goB.textContent=sa.aboard?'Noch eine Runde':'Einsteigen';outB.hidden=!(parked&&sa.aboard);
+	if(sa.phase==='away'){if((sa.wait-=dt)<=0){setPhase('arrive');showTeam(true);say('Schau nach oben: Der Weihnachtsmann kommt!',6)}return}
+	if(parked){sa.v=0;
+		if(sa.call&&nearSleigh()){sa.call=false;msgT=0;msgE.hidden=true}
+		// he waits for passengers who are close, and never leaves with someone deciding on board
+		if(!sa.aboard&&!nearSleigh()&&(sa.wait-=dt)<=0)setPhase('depart');
+		else{poseTeam(paths.arrive,paths.arrive.len-RUNOUT,t,dt);return}}
+	const c=paths[sa.phase],leaving=sa.phase==='depart',rest=c.len-(leaving?0:RUNOUT)-sa.s;
+	if(sa.wait>0)sa.wait-=dt;
+	else{const vm=sa.phase==='arrive'&&sa.s===0?V.arrive:Math.min(V[sa.phase],sa.v+2.6*dt);sa.v=leaving?vm:Math.min(vm,Math.sqrt(2*1.7*Math.max(0,rest))+.12);sa.s+=Math.min(sa.v*dt,leaving?1e9:Math.max(0,rest))}
+	poseTeam(c,sa.s,t,dt);
+	if(leaving){if(rest<DOFF[4]){setPhase('away',40);showTeam(false)}}
+	else if(rest<.01){const rode=sa.phase==='ride';setPhase('parked',45);if(!rode&&!nearSleigh()){sa.call=true;say('Der Weihnachtsmann ist vorne auf der freien Schneefläche gelandet. Lauf hin!',8)}}});
+// passenger seat next to Santa, plus a soft camera move for getting in and out
+const seatQ=new THREE.Quaternion(),lookQ=new THREE.Quaternion(),eul=new THREE.Euler(0,0,0,'YXZ'),blP=new THREE.Vector3(),blQ=new THREE.Quaternion();let bl=1;
+const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+function startBlend(){blP.copy(C.position);blQ.copy(C.quaternion);bl=0}
+function santaCamera(dt){
+	if(sa.aboard){C.position.set(-.5,2.12,-.3);sleigh.localToWorld(C.position);
+		eul.set(sleigh.rotation.x*.7,sleigh.rotation.y,calm?0:sleigh.rotation.z*.5);seatQ.setFromEuler(eul);eul.set(pitch,PI+yaw,0);lookQ.setFromEuler(eul);C.quaternion.copy(seatQ).multiply(lookQ)}
+	if(bl<1){bl=Math.min(1,bl+dt/1.3);const k=sm(0,1,bl);C.position.lerpVectors(blP,C.position.clone(),k);C.quaternion.copy(blQ.clone().slerp(C.quaternion,k))}}
+
 // ---------- shadows ----------
 S.traverse(o=>{if(o.isMesh){o.receiveShadow=true;if(!o.userData.ns&&o!==fl)o.castShadow=true}});
 groundMesh.castShadow=true;
 
 // ---------- controls ----------
-const pos=new THREE.Vector3(-1,0,23.5);let yaw=0,pitch=-.12,eye=1.75,eyeT=1.75;const vel=new THREE.Vector2();
-const joy=D.getElementById('joy'),knob=D.getElementById('knob'),hint=D.getElementById('hint'),ov=D.getElementById('ov');
 ov.addEventListener('click',()=>{const up=eyeT<5;eyeT=up?12:1.75;if(up)pitch=Math.min(pitch,-.45);ov.textContent=up?'Wandern':'Überblick'});
 const fsB=D.getElementById('fs'),de=D.documentElement;
 const fsEl=()=>D.fullscreenElement||D.webkitFullscreenElement;
 fsB.addEventListener('click',async()=>{try{if(fsEl()){await(D.exitFullscreen||D.webkitExitFullscreen).call(D)}else{const rq=de.requestFullscreen||de.webkitRequestFullscreen;if(!rq)throw 0;await rq.call(de,{navigationUI:'hide'});try{await screen.orientation.lock('landscape')}catch(_){}}}catch(_){fsB.textContent='Hier nicht möglich';setTimeout(()=>fsB.textContent=fsEl()?'Vollbild beenden':'Vollbild',2500)}});
 const fsSync=()=>{fsB.textContent=fsEl()?'Vollbild beenden':'Vollbild';setTimeout(resize,150)};
 D.addEventListener('fullscreenchange',fsSync);D.addEventListener('webkitfullscreenchange',fsSync);
-const ptr=new Map();let jx=0,jy=0;const keys={};const hideHint=()=>{hint.style.opacity=0};const cv=R.domElement;
-cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);const isJoy=e.pointerType!=='mouse'&&e.clientX<innerWidth*.45&&![...ptr.values()].some(p=>p.t==='j');ptr.set(e.pointerId,{t:isJoy?'j':'l',x0:e.clientX,y0:e.clientY,x:e.clientX,y:e.clientY});if(isJoy){joy.style.display='block';joy.style.left=e.clientX+'px';joy.style.top=e.clientY+'px';knob.style.transform='none'}});
+const keys={};const hideHint=()=>{hint.style.opacity=0};const cv=R.domElement;
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);const isJoy=!sa.aboard&&e.pointerType!=='mouse'&&e.clientX<innerWidth*.45&&![...ptr.values()].some(p=>p.t==='j');ptr.set(e.pointerId,{t:isJoy?'j':'l',x0:e.clientX,y0:e.clientY,x:e.clientX,y:e.clientY});if(isJoy){joy.style.display='block';joy.style.left=e.clientX+'px';joy.style.top=e.clientY+'px';knob.style.transform='none'}});
 cv.addEventListener('pointermove',e=>{const p=ptr.get(e.pointerId);if(!p)return;if(p.t==='l'){const k=e.pointerType==='mouse'?.004:.006;yaw-=(e.clientX-p.x)*k;pitch=Math.max(-1.3,Math.min(1.1,pitch-(e.clientY-p.y)*k));hideHint()}else{let dx=e.clientX-p.x0,dy=e.clientY-p.y0;const l=Math.hypot(dx,dy),m=50;if(l>m){dx*=m/l;dy*=m/l}jx=dx/m;jy=dy/m;knob.style.transform=`translate(${dx}px,${dy}px)`;if(l>8)hideHint()}p.x=e.clientX;p.y=e.clientY});
 const up=e=>{const p=ptr.get(e.pointerId);if(p&&p.t==='j'){jx=jy=0;joy.style.display='none'}ptr.delete(e.pointerId)};
 cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
@@ -446,13 +611,15 @@ const resize=()=>{R.setSize(innerWidth,innerHeight);C.aspect=innerWidth/innerHei
 addEventListener('resize',resize);resize();
 
 const rad=.4;
-const free=(x,z)=>x>-40&&x<40&&z>-24.6&&z<24.6&&!cols.some(c=>(x-c[0])**2+(z-c[1])**2<(c[2]+rad)**2);
+const free=(x,z)=>x>-40&&x<40&&z>-24.6&&z<24.6&&!(stripBusy()&&onStrip(x,z))&&!cols.some(c=>(x-c[0])**2+(z-c[1])**2<(c[2]+rad)**2);
 let last=performance.now(),bob=0;
 function frame(now){
 	const dt=Math.min(.05,(now-last)/1000);last=now;const t=now/1000;U.t.value=t;
 	let f=-jy,s=jx;
 	if(keys.KeyW||keys.ArrowUp)f=1;if(keys.KeyS||keys.ArrowDown)f=-1;if(keys.KeyA)s=-1;if(keys.KeyD)s=1;
 	if(keys.ArrowLeft)yaw+=1.8*dt;if(keys.ArrowRight)yaw-=1.8*dt;
+	if(sa.aboard)f=s=0;
+	else if(stripBusy()&&onStrip(pos.x,pos.z))pos.z+=(pos.z<LZ?-1:1)*5*dt; // step aside for the sleigh
 	const sp=eyeT>5?9:4.5,sy=Math.sin(yaw),cy=Math.cos(yaw);
 	const tx=(-sy*f+cy*s)*sp,tz=(-cy*f-sy*s)*sp,ice=inPond(pos.x,pos.z)&&eyeT<5,k=Math.min(1,(ice?1.3:14)*dt);
 	vel.x+=(tx-vel.x)*k;vel.y+=(tz-vel.y)*k;
@@ -460,9 +627,10 @@ function frame(now){
 	for(const [ax,az] of [[vel.x*dt,0],[0,vel.y*dt]]){const nx=pos.x+ax,nz=pos.z+az,st=Math.hypot(ax,az);if(st<1e-6)continue;const nh=ground(nx,nz);if(free(nx,nz)&&((nh-h0)/st<steep||bridgeH(nx,nz)>0)){pos.x=nx;pos.z=nz}else if(ax)vel.x=0;else vel.y=0}
 	eye+=(eyeT-eye)*Math.min(1,dt*3);
 	const mv=Math.hypot(vel.x,vel.y)/sp;bob+=mv*dt*9*(ice?0:1);
-	C.position.set(pos.x,ground(pos.x,pos.z)+eye+Math.sin(bob)*.03,pos.z);C.rotation.y=yaw;C.rotation.x=pitch;
+	C.position.set(pos.x,ground(pos.x,pos.z)+eye+Math.sin(bob)*.03,pos.z);C.rotation.set(pitch,yaw,0);
 	foilT.offset.y-=dt*.25;
 	for(const u of ups)u(t,dt);
+	santaCamera(dt);
 	R.render(S,C);requestAnimationFrame(frame)}
 D.getElementById('load').remove();
 requestAnimationFrame(frame);
